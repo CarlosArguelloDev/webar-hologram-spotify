@@ -10,7 +10,7 @@ const CONFIG = {
   SPOTIFY_TRACK_ID: '1YsHWGRvwLhJZ3wJgx9JrB',
 
   // Archivo compilado del corazón objetivo incluido localmente (sin errores de CORS)
-  TARGET_MIND_SRC: './assets/targets.mind?v=3',
+  TARGET_MIND_SRC: './assets/targets.mind?v=4',
 };
 
 // =============================================================================
@@ -23,12 +23,9 @@ const loadingOverlay = document.querySelector('#loading-overlay');
 const loadingText = document.querySelector('#loading-text');
 
 const arHud = document.querySelector('#ar-hud');
-const statusPill = document.querySelector('#status-pill');
-const statusText = document.querySelector('#status-text');
-const scanReticle = document.querySelector('#scan-reticle');
+const rhythmFxLayer = document.querySelector('#rhythm-fx-layer');
 
 const btnStartAr = document.querySelector('#btn-start-ar');
-const btnStopAr = document.querySelector('#btn-stop-ar');
 const btnShowTarget = document.querySelector('#btn-show-target');
 
 const targetModal = document.querySelector('#target-modal');
@@ -36,21 +33,28 @@ const targetModalBackdrop = document.querySelector('#target-modal-backdrop');
 const btnCloseModal = document.querySelector('#btn-close-modal');
 
 const spotifyDock = document.querySelector('#spotify-dock');
-const spotifyCard = spotifyDock.querySelector('.spotify-card');
 const spotifyIframe = document.querySelector('#spotify-iframe');
-const btnToggleSpotify = document.querySelector('#btn-toggle-spotify');
-const toggleSpotifyLabel = document.querySelector('#toggle-spotify-label');
 
 // =============================================================================
 // ESTADO DE LA APLICACIÓN
 // =============================================================================
 let mindarThree = null;
+let arAnchor = null;
 let heartBundle = null;
 let isRunning = false;
+let hasDetectedOnce = false;
 let isTargetVisible = false;
-let currentScale = 0.001;
+let appearProgress = 0;
 let spotifyLoaded = false;
-let spotifyCollapsed = false;
+
+// Objetos temporales reutilizados para evitar asignaciones por frame
+const _targetPos = new THREE.Vector3();
+const _targetQuat = new THREE.Quaternion();
+const _targetScale = new THREE.Vector3();
+const _showcasePos = new THREE.Vector3();
+const _showcaseQuat = new THREE.Quaternion(); // identidad: de frente y derecho
+const _showcaseScale = new THREE.Vector3();
+const _desiredScale = new THREE.Vector3();
 
 // =============================================================================
 // UTILIDADES DE UI Y PANTALLA COMPLETA
@@ -76,19 +80,7 @@ function setLoading(visible, message = 'Activando cámara AR...') {
   }
 }
 
-function setTargetStatus(detected) {
-  if (detected) {
-    statusPill.classList.add('is-detected');
-    statusText.textContent = 'Objetivo detectado';
-    scanReticle.classList.add('is-hidden');
-  } else {
-    statusPill.classList.remove('is-detected');
-    statusText.textContent = 'Buscando objetivo...';
-    scanReticle.classList.remove('is-hidden');
-  }
-}
-
-function showSpotifyDock() {
+function activateExperienceUI() {
   // Cargar el embed de Spotify una sola vez para no interrumpir la reproducción
   if (!spotifyLoaded) {
     const embedUrl = `https://open.spotify.com/embed/track/${CONFIG.SPOTIFY_TRACK_ID}?utm_source=generator&theme=0`;
@@ -96,6 +88,11 @@ function showSpotifyDock() {
     spotifyLoaded = true;
   }
   spotifyDock.classList.add('is-visible');
+  rhythmFxLayer.classList.remove('hidden');
+  // Pequeño frame para que la transición de opacidad se ejecute suavemente
+  requestAnimationFrame(() => {
+    rhythmFxLayer.classList.add('is-active');
+  });
 }
 
 function enforceMobileVideoAttributes() {
@@ -134,12 +131,6 @@ function requestAppFullscreen() {
   }
 }
 
-function exitAppFullscreen() {
-  if (document.fullscreenElement && document.exitFullscreen) {
-    document.exitFullscreen().catch(() => {});
-  }
-}
-
 function translateArError(error) {
   const name = error?.name || '';
   const msg = String(error?.message || '').toLowerCase();
@@ -163,64 +154,7 @@ function translateArError(error) {
 }
 
 // =============================================================================
-// UTILIDAD PARA SPRITES LUMINOSOS ("99,999999" Y SÍMBOLOS)
-// =============================================================================
-function createGlowTextSprite(text, {
-  font = '700 84px "JetBrains Mono", monospace',
-  color = '#fff0f5',
-  glowColor = '#ff2a5f',
-  glowBlur = 24,
-  scaleHeight = 0.11,
-  opacity = 0.92,
-} = {}) {
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-
-  ctx.font = font;
-  const metrics = ctx.measureText(text);
-  const padX = 56;
-  const padY = 48;
-  const fontSizeMatch = font.match(/(\d+)px/);
-  const fontPx = fontSizeMatch ? Number(fontSizeMatch[1]) : 80;
-
-  canvas.width = Math.max(128, Math.ceil(metrics.width + padX * 2));
-  canvas.height = Math.max(128, Math.ceil(fontPx + padY * 2));
-
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.font = font;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  // Doble halo neón para máxima legibilidad sobre la cámara
-  ctx.shadowColor = glowColor;
-  ctx.shadowBlur = glowBlur * 1.4;
-  ctx.fillStyle = glowColor;
-  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
-
-  ctx.shadowBlur = glowBlur * 0.7;
-  ctx.fillStyle = color;
-  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.needsUpdate = true;
-
-  const material = new THREE.SpriteMaterial({
-    map: texture,
-    transparent: true,
-    opacity,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-
-  const sprite = new THREE.Sprite(material);
-  const aspect = canvas.width / canvas.height;
-  sprite.scale.set(scaleHeight * aspect, scaleHeight, 1);
-  return sprite;
-}
-
-// =============================================================================
-// CORAZÓN ROJO SÓLIDO 3D + EFECTOS "99,999999" (THREE.JS)
+// CORAZÓN ROJO SÓLIDO 3D CON EFECTOS LUMINOSOS (THREE.JS)
 // =============================================================================
 function createHeartGeometry() {
   const shape = new THREE.Shape();
@@ -248,11 +182,10 @@ function createHeartGeometry() {
 function createHeartGroup() {
   const root = new THREE.Group();
 
-  // Grupo flotante sobre la imagen objetivo
+  // Grupo flotante con giro continuo 360°
   const floatingGroup = new THREE.Group();
-  floatingGroup.position.set(0, 0, 0.36);
+  floatingGroup.position.set(0, 0, 0.25);
 
-  // Pivote que gira continuamente 360° en el eje vertical
   const heartPivot = new THREE.Group();
   const heartGeo = createHeartGeometry();
 
@@ -260,15 +193,15 @@ function createHeartGroup() {
   const heartMaterial = new THREE.MeshPhysicalMaterial({
     color: 0xd90429,
     emissive: 0x5c0018,
-    emissiveIntensity: 0.45,
-    roughness: 0.15,
-    metalness: 0.18,
+    emissiveIntensity: 0.48,
+    roughness: 0.14,
+    metalness: 0.2,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.1,
+    clearcoatRoughness: 0.08,
   });
 
   const heartMesh = new THREE.Mesh(heartGeo, heartMaterial);
-  heartMesh.scale.setScalar(0.42);
+  heartMesh.scale.setScalar(0.5);
   heartPivot.add(heartMesh);
 
   // 2. Aura luminosa Fresnel carmesí alrededor del corazón
@@ -296,10 +229,10 @@ function createHeartGroup() {
     varying vec3 vViewDir;
 
     void main() {
-      float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.3);
-      float pulse = 0.72 + 0.28 * sin(uTime * 3.8);
-      float alpha = clamp(fresnel * 0.78 * pulse, 0.0, 0.9);
-      gl_FragColor = vec4(uColor * (1.25 + fresnel), alpha);
+      float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.2);
+      float pulse = 0.72 + 0.28 * sin(uTime * 6.0);
+      float alpha = clamp(fresnel * 0.82 * pulse, 0.0, 0.92);
+      gl_FragColor = vec4(uColor * (1.3 + fresnel), alpha);
     }
   `;
 
@@ -314,96 +247,68 @@ function createHeartGroup() {
   });
 
   const auraMesh = new THREE.Mesh(heartGeo, auraMaterial);
-  auraMesh.scale.setScalar(0.42 * 1.07);
+  auraMesh.scale.setScalar(0.5 * 1.075);
   heartPivot.add(auraMesh);
 
   floatingGroup.add(heartPivot);
 
   // 3. Dos anillos orbitales inclinados (rosa carmesí + dorado cálido)
-  const ringInnerGeo = new THREE.TorusGeometry(0.38, 0.0055, 10, 72);
+  const ringInnerGeo = new THREE.TorusGeometry(0.42, 0.006, 10, 72);
   const ringInnerMat = new THREE.MeshBasicMaterial({
     color: 0xff4d79,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.82,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
   const ringInner = new THREE.Mesh(ringInnerGeo, ringInnerMat);
-  ringInner.rotation.x = Math.PI / 2.8;
+  ringInner.rotation.x = Math.PI / 2.75;
   floatingGroup.add(ringInner);
 
-  const ringOuterGeo = new THREE.TorusGeometry(0.45, 0.0045, 10, 72);
+  const ringOuterGeo = new THREE.TorusGeometry(0.5, 0.005, 10, 72);
   const ringOuterMat = new THREE.MeshBasicMaterial({
     color: 0xffd166,
     transparent: true,
-    opacity: 0.65,
+    opacity: 0.68,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
   const ringOuter = new THREE.Mesh(ringOuterGeo, ringOuterMat);
-  ringOuter.rotation.x = -Math.PI / 3.2;
+  ringOuter.rotation.x = -Math.PI / 3.1;
   ringOuter.rotation.y = Math.PI / 6;
   floatingGroup.add(ringOuter);
 
   root.add(floatingGroup);
 
-  // 4. Nube orbital de sprites "99,999999" y símbolos flotantes
-  const floatingSprites = [];
-  const spriteSpecs = [
-    { text: '99,999999', radius: 0.44, z: 0.54, speed: 0.55, phase: 0.0, size: 0.095, color: '#fff0f5', glow: '#ff2a5f', font: '700 84px "JetBrains Mono", monospace' },
-    { text: '99,999999', radius: 0.48, z: 0.28, speed: 0.48, phase: Math.PI, size: 0.085, color: '#ffe4ec', glow: '#ff1e56', font: '700 80px "JetBrains Mono", monospace' },
-    { text: '99,999999', radius: 0.40, z: 0.40, speed: -0.42, phase: Math.PI * 0.55, size: 0.075, color: '#fff6da', glow: '#ff6b8b', font: '700 76px "JetBrains Mono", monospace' },
-    { text: '99,99%', radius: 0.37, z: 0.58, speed: -0.62, phase: Math.PI * 1.45, size: 0.075, color: '#ffd6e0', glow: '#ff2a5f', font: '700 78px "JetBrains Mono", monospace' },
-    { text: '♥', radius: 0.36, z: 0.34, speed: 0.78, phase: 0.9, size: 0.085, color: '#ff8fa3', glow: '#ff0a54', font: '700 92px "Space Grotesk", sans-serif' },
-    { text: '♥', radius: 0.52, z: 0.48, speed: -0.58, phase: 2.6, size: 0.07, color: '#ffccd5', glow: '#ff2a5f', font: '700 92px "Space Grotesk", sans-serif' },
-    { text: '∞', radius: 0.46, z: 0.22, speed: 0.64, phase: 4.1, size: 0.09, color: '#fff0f5', glow: '#ffd166', font: '700 96px "Space Grotesk", sans-serif' },
-    { text: '✦', radius: 0.39, z: 0.62, speed: 0.92, phase: 1.7, size: 0.075, color: '#fff3b0', glow: '#ffd166', font: '700 96px sans-serif' },
-    { text: '✧', radius: 0.50, z: 0.36, speed: -0.82, phase: 3.3, size: 0.072, color: '#ffe5ec', glow: '#ff4d79', font: '700 96px sans-serif' },
-    { text: '♡', radius: 0.42, z: 0.24, speed: -0.68, phase: 5.1, size: 0.08, color: '#ffd6e0', glow: '#ff2a5f', font: '700 92px "Space Grotesk", sans-serif' },
-    { text: '✦', radius: 0.34, z: 0.26, speed: 1.05, phase: 5.8, size: 0.06, color: '#fff8d6', glow: '#ffb703', font: '700 96px sans-serif' },
-  ];
-
-  for (const spec of spriteSpecs) {
-    const sprite = createGlowTextSprite(spec.text, {
-      font: spec.font,
-      color: spec.color,
-      glowColor: spec.glow,
-      scaleHeight: spec.size,
-      opacity: 0.92,
-    });
-    root.add(sprite);
-    floatingSprites.push({ sprite, ...spec });
-  }
-
-  // 5. Anillo luminoso base sobre la imagen objetivo
-  const baseRingGeo = new THREE.RingGeometry(0.35, 0.375, 64);
+  // 4. Anillos luminosos de base
+  const baseRingGeo = new THREE.RingGeometry(0.36, 0.382, 64);
   const baseRingMat = new THREE.MeshBasicMaterial({
     color: 0xff2a5f,
     transparent: true,
-    opacity: 0.68,
+    opacity: 0.6,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
   const baseRing = new THREE.Mesh(baseRingGeo, baseRingMat);
-  baseRing.position.z = 0.015;
+  baseRing.position.z = -0.14;
   root.add(baseRing);
 
   const baseRingInnerGeo = new THREE.RingGeometry(0.24, 0.252, 64);
   const baseRingInnerMat = new THREE.MeshBasicMaterial({
     color: 0xffd166,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.42,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
   const baseRingInner = new THREE.Mesh(baseRingInnerGeo, baseRingInnerMat);
-  baseRingInner.position.z = 0.022;
+  baseRingInner.position.z = -0.12;
   root.add(baseRingInner);
 
-  // 6. Partículas brillantes en espiral ascendente (carmesí, rosa y dorado)
-  const particleCount = 72;
+  // 5. Partículas brillantes en espiral ascendente (carmesí, rosa, dorado y blanco)
+  const particleCount = 80;
   const particlePositions = new Float32Array(particleCount * 3);
   const particleColors = new Float32Array(particleCount * 3);
   const particleData = [];
@@ -417,21 +322,21 @@ function createHeartGroup() {
 
   for (let i = 0; i < particleCount; i++) {
     const angle = Math.random() * Math.PI * 2;
-    const radius = 0.14 + Math.random() * 0.38;
-    const z = Math.random() * 0.72;
-    const speed = 0.11 + Math.random() * 0.18;
-    const swirl = (Math.random() > 0.5 ? 1 : -1) * (0.35 + Math.random() * 0.55);
+    const radius = 0.16 + Math.random() * 0.4;
+    const y = -0.35 + Math.random() * 0.9;
+    const speed = 0.14 + Math.random() * 0.22;
+    const swirl = (Math.random() > 0.5 ? 1 : -1) * (0.4 + Math.random() * 0.65);
 
     particlePositions[i * 3] = Math.cos(angle) * radius;
-    particlePositions[i * 3 + 1] = Math.sin(angle) * radius;
-    particlePositions[i * 3 + 2] = z;
+    particlePositions[i * 3 + 1] = y;
+    particlePositions[i * 3 + 2] = Math.sin(angle) * radius;
 
     const c = palette[i % palette.length];
     particleColors[i * 3] = c.r;
     particleColors[i * 3 + 1] = c.g;
     particleColors[i * 3 + 2] = c.b;
 
-    particleData.push({ angle, radius, speed, swirl, z });
+    particleData.push({ angle, radius, speed, swirl, y });
   }
 
   const particlesGeo = new THREE.BufferGeometry();
@@ -439,19 +344,19 @@ function createHeartGroup() {
   particlesGeo.setAttribute('color', new THREE.BufferAttribute(particleColors, 3));
 
   const particlesMat = new THREE.PointsMaterial({
-    size: 0.022,
+    size: 0.025,
     vertexColors: true,
     transparent: true,
-    opacity: 0.88,
+    opacity: 0.9,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
 
   const particles = new THREE.Points(particlesGeo, particlesMat);
-  root.add(particles);
+  floatingGroup.add(particles);
 
-  // Comenzar oculto por escala para animación suave al detectar el objetivo
-  root.scale.setScalar(0.001);
+  // Oculto hasta la primera detección del target
+  root.visible = false;
 
   return {
     root,
@@ -464,68 +369,83 @@ function createHeartGroup() {
     ringOuter,
     baseRing,
     baseRingInner,
-    floatingSprites,
     particles,
     particleData,
   };
 }
 
-function updateHeart(bundle, elapsed, delta) {
+function updateHeart(bundle, anchor, camera, elapsed, delta) {
+  if (!hasDetectedOnce) return;
+
   bundle.auraUniforms.uTime.value = elapsed;
 
-  // Animación suave de aparición / desaparición
-  const targetScale = isTargetVisible ? 1.0 : 0.001;
-  const lerpFactor = Math.min(1, delta * 7.2);
-  currentScale = THREE.MathUtils.lerp(currentScale, targetScale, lerpFactor);
-  bundle.root.scale.setScalar(currentScale);
+  // Entrada suave al aparecer por primera vez
+  appearProgress = Math.min(1, appearProgress + delta * 2.4);
+  const easeOut = 1 - Math.pow(1 - appearProgress, 3);
 
-  // Latido doble realista (lub-dub)
-  const beatCycle = (elapsed * 1.15) % 1.0;
-  const lub = Math.exp(-Math.pow((beatCycle - 0.14) / 0.055, 2));
-  const dub = 0.65 * Math.exp(-Math.pow((beatCycle - 0.30) / 0.05, 2));
-  const heartbeat = 1.0 + 0.065 * (lub + dub);
+  const poseLerp = Math.min(1, delta * 6.5);
 
-  bundle.heartMesh.scale.setScalar(0.42 * heartbeat);
-  bundle.auraMesh.scale.setScalar(0.42 * 1.07 * (heartbeat + 0.02 * (lub + dub)));
+  if (isTargetVisible && anchor) {
+    // Seguir suavemente la pose del target mientras esté en cámara
+    anchor.group.matrix.decompose(_targetPos, _targetQuat, _targetScale);
+    _desiredScale.copy(_targetScale).multiplyScalar(easeOut);
+    bundle.root.position.lerp(_targetPos, poseLerp);
+    bundle.root.quaternion.slerp(_targetQuat, poseLerp);
+    bundle.root.scale.lerp(_desiredScale, poseLerp);
+  } else {
+    // Modo persistente: el corazón rojo 3D permanece flotando centrado frente a la cámara
+    const dist = Math.max(camera.near * 10, 1200);
+    const vFovRad = THREE.MathUtils.degToRad(camera.fov);
+    const visibleHeight = 2 * Math.tan(vFovRad / 2) * dist;
+    const visibleWidth = visibleHeight * camera.aspect;
+    const showcaseScale = Math.min(visibleWidth, visibleHeight) * 0.62 * easeOut;
 
-  // Levitación suave y giro continuo 360° del corazón rojo sólido
-  bundle.floatingGroup.position.z = 0.36 + Math.sin(elapsed * 2.0) * 0.032;
-  bundle.heartPivot.rotation.y = elapsed * 1.15;
-  bundle.heartPivot.rotation.z = Math.sin(elapsed * 0.9) * 0.06;
+    _showcasePos.set(0, visibleHeight * 0.05, -dist);
+    _showcaseScale.setScalar(showcaseScale);
 
-  // Anillos orbitales en contrarrotación
-  bundle.ringInner.rotation.z = elapsed * 0.72;
-  bundle.ringOuter.rotation.z = -elapsed * 0.54;
-
-  // Pulso del anillo base
-  const basePulse = 1.0 + 0.045 * Math.sin(elapsed * 3.0);
-  bundle.baseRing.scale.setScalar(basePulse);
-  bundle.baseRing.rotation.z = elapsed * 0.28;
-  bundle.baseRingInner.rotation.z = -elapsed * 0.45;
-  bundle.baseRing.material.opacity = 0.5 + 0.24 * (lub + dub);
-
-  // Órbita, levitación y brillo de los sprites "99,999999" y símbolos
-  for (const item of bundle.floatingSprites) {
-    const theta = item.phase + elapsed * item.speed;
-    item.sprite.position.set(
-      Math.cos(theta) * item.radius,
-      Math.sin(theta) * item.radius,
-      item.z + Math.sin(elapsed * 2.3 + item.phase) * 0.035
-    );
-    item.sprite.material.opacity = 0.68 + 0.3 * Math.sin(elapsed * 3.1 + item.phase);
+    bundle.root.position.lerp(_showcasePos, poseLerp);
+    bundle.root.quaternion.slerp(_showcaseQuat, poseLerp);
+    bundle.root.scale.lerp(_showcaseScale, poseLerp);
   }
 
-  // Partículas brillantes en espiral ascendente
+  // Latido doble al ritmo (~115 BPM)
+  const beatCycle = (elapsed * 1.92) % 1.0;
+  const lub = Math.exp(-Math.pow((beatCycle - 0.14) / 0.055, 2));
+  const dub = 0.6 * Math.exp(-Math.pow((beatCycle - 0.32) / 0.05, 2));
+  const heartbeat = 1.0 + 0.07 * (lub + dub);
+
+  bundle.heartMesh.scale.setScalar(0.5 * heartbeat);
+  bundle.auraMesh.scale.setScalar(0.5 * 1.075 * (heartbeat + 0.025 * (lub + dub)));
+
+  // Levitación suave y giro continuo 360° en el eje vertical
+  bundle.floatingGroup.position.y = Math.sin(elapsed * 2.1) * 0.04;
+  bundle.floatingGroup.position.z = isTargetVisible ? 0.25 : 0;
+  bundle.heartPivot.rotation.y = elapsed * 1.2;
+  bundle.heartPivot.rotation.z = Math.sin(elapsed * 0.95) * 0.05;
+
+  // Anillos orbitales en contrarrotación
+  bundle.ringInner.rotation.z = elapsed * 0.78;
+  bundle.ringOuter.rotation.z = -elapsed * 0.56;
+
+  // Anillos base sutiles (más visibles cuando está anclado al target)
+  const baseOpacityFactor = isTargetVisible ? 1.0 : 0.35;
+  bundle.baseRing.scale.setScalar(1.0 + 0.05 * (lub + dub));
+  bundle.baseRing.rotation.z = elapsed * 0.3;
+  bundle.baseRing.material.opacity = (0.48 + 0.22 * (lub + dub)) * baseOpacityFactor;
+  bundle.baseRingInner.rotation.z = -elapsed * 0.45;
+  bundle.baseRingInner.material.opacity = 0.36 * baseOpacityFactor;
+
+  // Partículas brillantes en espiral ascendente alrededor del corazón
   const posAttr = bundle.particles.geometry.getAttribute('position');
   for (let i = 0; i < bundle.particleData.length; i++) {
     const p = bundle.particleData[i];
-    p.z += p.speed * delta;
+    p.y += p.speed * delta;
     p.angle += p.swirl * delta;
-    if (p.z > 0.74) {
-      p.z = 0.02;
+    if (p.y > 0.55) {
+      p.y = -0.4;
     }
-    const radialBreath = p.radius * (0.92 + 0.14 * Math.sin(elapsed * 1.8 + i));
-    posAttr.setXYZ(i, Math.cos(p.angle) * radialBreath, Math.sin(p.angle) * radialBreath, p.z);
+    const radialBreath = p.radius * (0.9 + 0.14 * Math.sin(elapsed * 2.0 + i));
+    posAttr.setXYZ(i, Math.cos(p.angle) * radialBreath, p.y, Math.sin(p.angle) * radialBreath);
   }
   posAttr.needsUpdate = true;
 }
@@ -548,38 +468,47 @@ function setupMindAR() {
 
   const { scene } = mindarThree;
 
-  // Iluminación de estudio para que el corazón rojo sólido brille con reflejos nítidos
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
+  // Iluminación de estudio para reflejos nítidos en el corazón rojo sólido
+  const ambientLight = new THREE.AmbientLight(0xffffff, 0.95);
   scene.add(ambientLight);
 
-  const keyLight = new THREE.DirectionalLight(0xffffff, 2.3);
-  keyLight.position.set(1.5, 2.0, 2.5);
+  const keyLight = new THREE.DirectionalLight(0xffffff, 2.35);
+  keyLight.position.set(1.5, 2.2, 2.6);
   scene.add(keyLight);
 
-  const rimLight = new THREE.DirectionalLight(0xffb3c6, 1.2);
-  rimLight.position.set(-1.8, -0.6, 1.5);
+  const rimLight = new THREE.DirectionalLight(0xffb3c6, 1.3);
+  rimLight.position.set(-1.8, -0.5, 1.5);
   scene.add(rimLight);
 
-  const glowPointLight = new THREE.PointLight(0xff1e56, 3.0, 5);
-  glowPointLight.position.set(0, 0.2, 0.7);
+  const glowPointLight = new THREE.PointLight(0xff1e56, 3.0, 5000);
+  glowPointLight.position.set(0, 0.2, 0.8);
   scene.add(glowPointLight);
 
-  // Crear ancla para el corazón objetivo (índice 0)
-  const anchor = mindarThree.addAnchor(0);
+  // Ancla para detectar el target, pero el corazón vive en `scene` para poder quedarse fijo en pantalla
+  arAnchor = mindarThree.addAnchor(0);
   heartBundle = createHeartGroup();
-  anchor.group.add(heartBundle.root);
+  scene.add(heartBundle.root);
 
-  anchor.onTargetFound = () => {
+  arAnchor.onTargetFound = () => {
+    if (!hasDetectedOnce) {
+      hasDetectedOnce = true;
+      appearProgress = 0;
+
+      // Posicionar inicialmente sobre el target antes de iniciar la transición suave
+      arAnchor.group.matrix.decompose(_targetPos, _targetQuat, _targetScale);
+      heartBundle.root.position.copy(_targetPos);
+      heartBundle.root.quaternion.copy(_targetQuat);
+      heartBundle.root.scale.copy(_targetScale).multiplyScalar(0.05);
+      heartBundle.root.visible = true;
+
+      activateExperienceUI();
+    }
     isTargetVisible = true;
-    currentScale = 0.01;
-    setTargetStatus(true);
-    showSpotifyDock();
   };
 
-  anchor.onTargetLost = () => {
+  arAnchor.onTargetLost = () => {
+    // El corazón, los efectos 99,999999 y el reproductor de Spotify PERMANECEN activos
     isTargetVisible = false;
-    setTargetStatus(false);
-    // El reproductor de Spotify permanece visible y transparente para no cortar la música
   };
 }
 
@@ -609,14 +538,12 @@ async function startAR() {
       const delta = Math.min(clock.getDelta(), 0.05);
       const elapsed = clock.elapsedTime;
       if (heartBundle) {
-        updateHeart(heartBundle, elapsed, delta);
+        updateHeart(heartBundle, arAnchor, camera, elapsed, delta);
       }
       renderer.render(scene, camera);
     });
 
     isRunning = true;
-    isTargetVisible = false;
-    setTargetStatus(false);
     landingScreen.classList.add('is-hidden');
     arHud.classList.remove('hidden');
   } catch (err) {
@@ -627,34 +554,15 @@ async function startAR() {
   }
 }
 
-function stopAR() {
-  if (!isRunning || !mindarThree) return;
-
-  try {
-    mindarThree.stop();
-    mindarThree.renderer.setAnimationLoop(null);
-  } catch (err) {
-    console.warn('[Corazón AR] Aviso al detener cámara:', err);
-  }
-
-  exitAppFullscreen();
-  isRunning = false;
-  isTargetVisible = false;
-  setTargetStatus(false);
-  arHud.classList.add('hidden');
-  landingScreen.classList.remove('is-hidden');
-}
-
 // =============================================================================
-// EVENTOS DE INTERFAZ Y PANTALLA
+// EVENTOS DE INTERFAZ Y PANTALLA COMPLETA
 // =============================================================================
 btnStartAr.addEventListener('click', startAR);
-btnStopAr.addEventListener('click', stopAR);
 
 window.addEventListener('resize', syncViewportSize);
-window.addEventListener('orientationchange', () => {
-  setTimeout(syncViewportSize, 180);
-});
+window.addEventListener('fullscreenchange', () => setTimeout(syncViewportSize, 120));
+window.addEventListener('orientationchange', () => setTimeout(syncViewportSize, 200));
+window.visualViewport?.addEventListener('resize', syncViewportSize);
 
 // Modal de imagen de prueba
 function openTargetModal() {
@@ -673,12 +581,4 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && targetModal.classList.contains('is-open')) {
     closeTargetModal();
   }
-});
-
-// Colapsar / expandir reproductor Spotify sin desmontar el iframe
-btnToggleSpotify.addEventListener('click', () => {
-  spotifyCollapsed = !spotifyCollapsed;
-  spotifyCard.classList.toggle('is-collapsed', spotifyCollapsed);
-  btnToggleSpotify.setAttribute('aria-expanded', String(!spotifyCollapsed));
-  toggleSpotifyLabel.textContent = spotifyCollapsed ? 'Mostrar' : 'Ocultar';
 });

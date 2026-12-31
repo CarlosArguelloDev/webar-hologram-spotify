@@ -2,9 +2,7 @@
   --bg-dark: #090507;
   --accent-primary: #ff2a5f;
   --accent-soft: #fb7185;
-  --accent-glow: rgba(255, 42, 95, 0.35);
-  --glass-bg: rgba(16, 6, 11, 0.42);
-  --glass-border: rgba(255, 112, 150, 0.28);
+  --accent-gold: #ffd166;
   --font-sans: 'Space Grotesk', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 }
@@ -20,8 +18,9 @@ body {
   inset: 0;
   margin: 0;
   padding: 0;
+  width: 100%;
+  height: 100%;
   width: 100vw;
-  height: 100vh;
   height: 100dvh;
   overflow: hidden;
   background-color: var(--bg-dark);
@@ -33,16 +32,27 @@ body {
   font-family: var(--font-mono);
 }
 
-/* True fullscreen AR container — let MindAR control <video> and <canvas> aspect-preserving cover sizing so tracking stays 1:1 */
+/* True fullscreen AR container */
 .ar-viewport,
 #ar-container {
   position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100%;
   width: 100vw;
-  height: 100vh;
   height: 100dvh;
+  margin: 0;
+  padding: 0;
   overflow: hidden;
   background-color: #000;
+}
+
+/* CRITICAL FIX: Override Tailwind CSS Preflight (video { max-width: 100%; height: auto; })
+   so MindAR's aspect-ratio cover sizing fills the ENTIRE screen edge-to-edge without black borders */
+#ar-container video,
+#ar-container canvas {
+  max-width: none !important;
+  max-height: none !important;
 }
 
 /* Landing Screen */
@@ -142,40 +152,9 @@ body {
   transform: scale(0.98);
 }
 
-/* AR HUD */
-.hud-top-bar {
-  padding-top: max(1rem, env(safe-area-inset-top));
-}
-
-.status-pill {
-  background: var(--glass-bg);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  transition: border-color 0.3s ease, box-shadow 0.3s ease, background-color 0.3s ease;
-}
-
-.status-pill.is-detected {
-  border-color: rgba(255, 42, 95, 0.62);
-  background: rgba(42, 6, 18, 0.48);
-  box-shadow: 0 0 22px rgba(255, 42, 95, 0.28);
-}
-
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 9999px;
-  background-color: #cbd5e1;
-  transition: background-color 0.3s ease, box-shadow 0.3s ease;
-}
-
-.status-pill.is-detected .status-dot {
-  background-color: var(--accent-primary);
-  box-shadow: 0 0 10px var(--accent-primary);
-}
-
+/* Modal icon button */
 .hud-icon-btn {
-  background: var(--glass-bg);
+  background: rgba(16, 6, 11, 0.48);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: #f8fafc;
   backdrop-filter: blur(14px);
@@ -188,67 +167,190 @@ body {
   color: var(--accent-soft);
 }
 
-/* Scanning Reticle */
-.scan-reticle {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: min(64vw, 240px);
-  height: min(64vw, 240px);
-  transform: translate(-50%, -50%);
-  transition: opacity 0.35s ease, transform 0.35s ease;
+/* Active AR HUD: ONLY bare floating app name at top (zero background/border) */
+.hud-top-title {
+  display: flex;
+  justify-content: center;
+  padding-top: max(1.1rem, env(safe-area-inset-top));
+  padding-left: 1rem;
+  padding-right: 1rem;
 }
 
-.scan-reticle.is-hidden {
+.app-title-bare {
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: rgba(255, 245, 247, 0.94);
+  text-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.55),
+    0 0 18px rgba(255, 42, 95, 0.55);
+}
+
+/* Rhythmic Decorative "99,999999" Screen Text Effects (~115 BPM -> 0.52s / 1.04s) */
+.rhythm-fx-layer {
+  overflow: hidden;
   opacity: 0;
-  transform: translate(-50%, -50%) scale(0.92);
+  transition: opacity 0.6s ease;
 }
 
-.reticle-corner {
+.rhythm-fx-layer.is-active {
+  display: block;
+  opacity: 1;
+}
+
+.fx-text {
   position: absolute;
-  width: 22px;
-  height: 22px;
-  border-color: rgba(255, 77, 121, 0.78);
-  border-style: solid;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(255, 240, 245, 0.72);
+  text-shadow:
+    0 0 12px rgba(255, 42, 95, 0.85),
+    0 0 28px rgba(255, 42, 95, 0.45);
+  white-space: nowrap;
+  will-change: transform, opacity;
+  animation: beat-pulse 1.04s ease-in-out infinite;
 }
 
-.reticle-tl {
-  top: 0;
-  left: 0;
-  border-width: 2px 0 0 2px;
-  border-top-left-radius: 8px;
+.fx-99-tl {
+  top: max(4.2rem, calc(env(safe-area-inset-top) + 3rem));
+  left: 4vw;
+  font-size: clamp(0.8rem, 3.2vw, 1.05rem);
+  transform-origin: left center;
+  opacity: 0.62;
+  animation-delay: 0s;
 }
 
-.reticle-tr {
-  top: 0;
-  right: 0;
-  border-width: 2px 2px 0 0;
-  border-top-right-radius: 8px;
+.fx-99-tr {
+  top: max(5.6rem, calc(env(safe-area-inset-top) + 4.4rem));
+  right: 4vw;
+  font-size: clamp(0.7rem, 2.6vw, 0.9rem);
+  color: rgba(255, 232, 180, 0.72);
+  text-shadow: 0 0 12px rgba(255, 190, 90, 0.7), 0 0 24px rgba(255, 42, 95, 0.45);
+  animation-delay: 0.26s;
 }
 
-.reticle-bl {
-  bottom: 0;
-  left: 0;
-  border-width: 0 0 2px 2px;
-  border-bottom-left-radius: 8px;
+.fx-99-ml {
+  top: 40%;
+  left: -0.3rem;
+  font-size: clamp(0.72rem, 2.8vw, 0.95rem);
+  transform: rotate(-90deg);
+  transform-origin: center left;
+  opacity: 0.48;
+  animation: beat-drift 2.08s ease-in-out infinite;
+  animation-delay: 0.13s;
 }
 
-.reticle-br {
-  bottom: 0;
-  right: 0;
-  border-width: 0 2px 2px 0;
-  border-bottom-right-radius: 8px;
+.fx-99-mr {
+  top: 44%;
+  right: 3vw;
+  font-size: clamp(0.85rem, 3.4vw, 1.15rem);
+  opacity: 0.56;
+  animation-delay: 0.52s;
 }
 
-.reticle-scanline {
+.fx-99-bl {
+  bottom: max(7.4rem, calc(env(safe-area-inset-bottom) + 6.9rem));
+  left: 5vw;
+  font-size: clamp(0.78rem, 3vw, 1rem);
+  opacity: 0.58;
+  animation-delay: 0.39s;
+}
+
+.fx-99-br {
+  bottom: max(8.2rem, calc(env(safe-area-inset-bottom) + 7.7rem));
+  right: 5vw;
+  font-size: clamp(0.68rem, 2.5vw, 0.88rem);
+  opacity: 0.5;
+  animation-delay: 0.65s;
+}
+
+/* Decorative floating symbols */
+.fx-sym {
   position: absolute;
-  left: 10px;
-  right: 10px;
-  height: 1.5px;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 42, 95, 0.92) 50%, transparent 100%);
-  box-shadow: 0 0 12px rgba(255, 42, 95, 0.75);
-  animation: scan-sweep 2.4s ease-in-out infinite;
+  color: rgba(255, 117, 143, 0.78);
+  text-shadow: 0 0 14px rgba(255, 42, 95, 0.85);
+  will-change: transform, opacity;
+  animation: sym-float 2.08s ease-in-out infinite;
 }
+
+.fx-sym-1 {
+  top: 20%;
+  left: 14%;
+  font-size: 1.25rem;
+  animation-delay: 0s;
+}
+
+.fx-sym-2 {
+  top: 24%;
+  right: 12%;
+  font-size: 1.15rem;
+  color: rgba(255, 224, 140, 0.82);
+  text-shadow: 0 0 14px rgba(255, 209, 102, 0.85);
+  animation-delay: 0.26s;
+}
+
+.fx-sym-3 {
+  top: 58%;
+  left: 8%;
+  font-size: 1.4rem;
+  opacity: 0.55;
+  animation-delay: 0.52s;
+}
+
+.fx-sym-4 {
+  top: 63%;
+  right: 10%;
+  font-size: 1.2rem;
+  color: rgba(255, 240, 245, 0.8);
+  animation-delay: 0.78s;
+}
+
+.fx-sym-5 {
+  top: 32%;
+  right: 7%;
+  font-size: 0.95rem;
+  opacity: 0.6;
+  animation-delay: 1.04s;
+}
+
+.fx-sym-6 {
+  bottom: max(9.8rem, calc(env(safe-area-inset-bottom) + 9.2rem));
+  left: 20%;
+  font-size: 1rem;
+  color: rgba(255, 209, 102, 0.78);
+  animation-delay: 0.4s;
+}
+
+/* Subtle rhythmic equalizer bar right above the Spotify player */
+.fx-eq {
+  position: absolute;
+  left: 50%;
+  bottom: max(6.2rem, calc(env(safe-area-inset-bottom) + 5.7rem));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  height: 18px;
+  opacity: 0.7;
+}
+
+.fx-eq span {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, #ffd166 0%, #ff2a5f 100%);
+  box-shadow: 0 0 8px rgba(255, 42, 95, 0.75);
+  transform-origin: bottom center;
+  animation: eq-bounce 0.52s ease-in-out infinite alternate;
+}
+
+.fx-eq span:nth-child(2n) { animation-duration: 0.42s; animation-delay: 0.1s; }
+.fx-eq span:nth-child(3n) { animation-duration: 0.58s; animation-delay: 0.22s; }
+.fx-eq span:nth-child(4n) { animation-duration: 0.46s; animation-delay: 0.06s; }
+.fx-eq span:nth-child(5n) { animation-duration: 0.64s; animation-delay: 0.16s; }
 
 /* Loading Spinner */
 .loader-ring {
@@ -260,7 +362,7 @@ body {
   animation: spin 0.9s linear infinite;
 }
 
-/* Transparent Floating Spotify Dock */
+/* Ultra-Transparent Floating Spotify Dock */
 .spotify-dock {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
   transform: translateY(115%);
@@ -276,41 +378,25 @@ body {
 }
 
 .spotify-card {
-  background: rgba(10, 4, 8, 0.22);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.28);
+  background: rgba(12, 4, 8, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.22);
+  padding: 2px;
 }
 
 #spotify-iframe {
   display: block;
   background: transparent;
-  opacity: 0.84;
+  opacity: 0.82;
   transition: opacity 0.25s ease;
 }
 
 #spotify-iframe:hover,
 #spotify-iframe:focus,
 .spotify-card:active #spotify-iframe {
-  opacity: 0.96;
-}
-
-.spotify-embed-container {
-  max-height: 110px;
-  opacity: 1;
-  overflow: hidden;
-  transition: max-height 0.35s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease, padding-bottom 0.35s ease;
-}
-
-.spotify-card.is-collapsed .spotify-embed-container {
-  max-height: 0;
-  opacity: 0;
-  padding-bottom: 0;
-}
-
-.spotify-card.is-collapsed #toggle-spotify-icon {
-  transform: rotate(180deg);
+  opacity: 0.95;
 }
 
 /* Target Image Modal */
@@ -355,13 +441,56 @@ body {
   }
 }
 
-@keyframes scan-sweep {
+@keyframes beat-pulse {
   0%, 100% {
-    top: 12px;
-    opacity: 0.25;
+    transform: scale(1) translateY(0);
+    opacity: 0.42;
+  }
+  18% {
+    transform: scale(1.14) translateY(-3px);
+    opacity: 0.92;
+  }
+  36% {
+    transform: scale(1.03) translateY(-1px);
+    opacity: 0.62;
+  }
+  54% {
+    transform: scale(1.09) translateY(-2px);
+    opacity: 0.82;
+  }
+}
+
+@keyframes beat-drift {
+  0%, 100% {
+    transform: rotate(-90deg) translateX(0) scale(1);
+    opacity: 0.35;
   }
   50% {
-    top: calc(100% - 14px);
-    opacity: 0.95;
+    transform: rotate(-90deg) translateX(10px) scale(1.08);
+    opacity: 0.72;
+  }
+}
+
+@keyframes sym-float {
+  0%, 100% {
+    transform: translateY(0) scale(0.92);
+    opacity: 0.4;
+  }
+  25% {
+    transform: translateY(-7px) scale(1.18);
+    opacity: 0.92;
+  }
+  65% {
+    transform: translateY(-3px) scale(1.02);
+    opacity: 0.65;
+  }
+}
+
+@keyframes eq-bounce {
+  from {
+    transform: scaleY(0.22);
+  }
+  to {
+    transform: scaleY(1);
   }
 }
