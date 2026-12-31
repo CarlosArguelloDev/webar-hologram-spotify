@@ -10,7 +10,7 @@ const CONFIG = {
   SPOTIFY_TRACK_ID: '1YsHWGRvwLhJZ3wJgx9JrB',
 
   // Archivo compilado del corazón objetivo incluido localmente (sin errores de CORS)
-  TARGET_MIND_SRC: './assets/targets.mind',
+  TARGET_MIND_SRC: './assets/targets.mind?v=3',
 };
 
 // =============================================================================
@@ -542,6 +542,8 @@ function setupMindAR() {
     uiError: 'no',
     filterMinCF: 0.001,
     filterBeta: 0.01,
+    warmupTolerance: 2,
+    missTolerance: 8,
   });
 
   const { scene } = mindarThree;
