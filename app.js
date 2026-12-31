@@ -5,11 +5,11 @@ import { MindARThree } from 'mindar-image-three';
 // CONFIGURACIÓN PRINCIPAL
 // =============================================================================
 const CONFIG = {
-  // Cambia este ID por cualquier trackId público de Spotify.
-  // Ejemplo: https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXpx3b -> '0VjIjW4GlUZAMYd2vXpx3b'
-  SPOTIFY_TRACK_ID: '0VjIjW4GlUZAMYd2vXpx3b',
+  // Canción seleccionada de Spotify:
+  // https://open.spotify.com/intl-es/track/1YsHWGRvwLhJZ3wJgx9JrB
+  SPOTIFY_TRACK_ID: '1YsHWGRvwLhJZ3wJgx9JrB',
 
-  // Archivo compilado de imagen objetivo incluido localmente (sin errores de CORS)
+  // Archivo compilado del corazón objetivo incluido localmente (sin errores de CORS)
   TARGET_MIND_SRC: './assets/targets.mind',
 };
 
@@ -45,7 +45,7 @@ const toggleSpotifyLabel = document.querySelector('#toggle-spotify-label');
 // ESTADO DE LA APLICACIÓN
 // =============================================================================
 let mindarThree = null;
-let hologramBundle = null;
+let heartBundle = null;
 let isRunning = false;
 let isTargetVisible = false;
 let currentScale = 0.001;
@@ -53,7 +53,7 @@ let spotifyLoaded = false;
 let spotifyCollapsed = false;
 
 // =============================================================================
-// UTILIDADES DE UI
+// UTILIDADES DE UI Y PANTALLA COMPLETA
 // =============================================================================
 function showError(message) {
   errorBanner.textContent = message;
@@ -116,6 +116,30 @@ function enforceMobileVideoAttributes() {
   arContainer.querySelectorAll('video').forEach(applyAttrs);
 }
 
+function syncViewportSize() {
+  if (!mindarThree || !isRunning) return;
+  try {
+    mindarThree.resize?.();
+  } catch (err) {
+    console.warn('[Corazón AR] No se pudo redimensionar MindAR:', err);
+  }
+}
+
+function requestAppFullscreen() {
+  const docEl = document.documentElement;
+  if (docEl.requestFullscreen && !document.fullscreenElement) {
+    docEl.requestFullscreen().catch(() => {
+      // Ignorado silenciosamente en navegadores que no permiten Fullscreen API (p. ej. iOS Safari)
+    });
+  }
+}
+
+function exitAppFullscreen() {
+  if (document.fullscreenElement && document.exitFullscreen) {
+    document.exitFullscreen().catch(() => {});
+  }
+}
+
 function translateArError(error) {
   const name = error?.name || '';
   const msg = String(error?.message || '').toLowerCase();
@@ -139,162 +163,290 @@ function translateArError(error) {
 }
 
 // =============================================================================
-// HOLOGRAMA 3D CON SHADER PERSONALIZADO (THREE.JS)
+// UTILIDAD PARA SPRITES LUMINOSOS ("99,999999" Y SÍMBOLOS)
 // =============================================================================
-function createHologramGroup() {
+function createGlowTextSprite(text, {
+  font = '700 84px "JetBrains Mono", monospace',
+  color = '#fff0f5',
+  glowColor = '#ff2a5f',
+  glowBlur = 24,
+  scaleHeight = 0.11,
+  opacity = 0.92,
+} = {}) {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+
+  ctx.font = font;
+  const metrics = ctx.measureText(text);
+  const padX = 56;
+  const padY = 48;
+  const fontSizeMatch = font.match(/(\d+)px/);
+  const fontPx = fontSizeMatch ? Number(fontSizeMatch[1]) : 80;
+
+  canvas.width = Math.max(128, Math.ceil(metrics.width + padX * 2));
+  canvas.height = Math.max(128, Math.ceil(fontPx + padY * 2));
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = font;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Doble halo neón para máxima legibilidad sobre la cámara
+  ctx.shadowColor = glowColor;
+  ctx.shadowBlur = glowBlur * 1.4;
+  ctx.fillStyle = glowColor;
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+
+  ctx.shadowBlur = glowBlur * 0.7;
+  ctx.fillStyle = color;
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+
+  const sprite = new THREE.Sprite(material);
+  const aspect = canvas.width / canvas.height;
+  sprite.scale.set(scaleHeight * aspect, scaleHeight, 1);
+  return sprite;
+}
+
+// =============================================================================
+// CORAZÓN ROJO SÓLIDO 3D + EFECTOS "99,999999" (THREE.JS)
+// =============================================================================
+function createHeartGeometry() {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0.28);
+  shape.bezierCurveTo(0, 0.5, -0.32, 0.65, -0.5, 0.42);
+  shape.bezierCurveTo(-0.7, 0.16, -0.45, -0.22, 0, -0.56);
+  shape.bezierCurveTo(0.45, -0.22, 0.7, 0.16, 0.5, 0.42);
+  shape.bezierCurveTo(0.32, 0.65, 0, 0.5, 0, 0.28);
+
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.14,
+    bevelEnabled: true,
+    bevelSegments: 10,
+    steps: 2,
+    bevelSize: 0.055,
+    bevelThickness: 0.065,
+    curveSegments: 32,
+  });
+
+  geometry.center();
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function createHeartGroup() {
   const root = new THREE.Group();
 
-  // Shader semitransparente cian neón con líneas de escaneo y efecto Fresnel
-  const hologramUniforms = {
+  // Grupo flotante sobre la imagen objetivo
+  const floatingGroup = new THREE.Group();
+  floatingGroup.position.set(0, 0, 0.36);
+
+  // Pivote que gira continuamente 360° en el eje vertical
+  const heartPivot = new THREE.Group();
+  const heartGeo = createHeartGeometry();
+
+  // 1. Corazón rojo sólido brillante (MeshPhysicalMaterial con clearcoat)
+  const heartMaterial = new THREE.MeshPhysicalMaterial({
+    color: 0xd90429,
+    emissive: 0x5c0018,
+    emissiveIntensity: 0.45,
+    roughness: 0.15,
+    metalness: 0.18,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.1,
+  });
+
+  const heartMesh = new THREE.Mesh(heartGeo, heartMaterial);
+  heartMesh.scale.setScalar(0.42);
+  heartPivot.add(heartMesh);
+
+  // 2. Aura luminosa Fresnel carmesí alrededor del corazón
+  const auraUniforms = {
     uTime: { value: 0 },
-    uColor: { value: new THREE.Color(0x00f0ff) },
-    uOpacity: { value: 0.9 },
+    uColor: { value: new THREE.Color(0xff2a5f) },
   };
 
-  const vertexShader = /* glsl */ `
+  const auraVertexShader = /* glsl */ `
     varying vec3 vNormal;
-    varying vec3 vViewPosition;
-    varying vec3 vLocalPos;
+    varying vec3 vViewDir;
 
     void main() {
-      vLocalPos = position;
       vNormal = normalize(normalMatrix * normal);
-      vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-      vViewPosition = -mvPosition.xyz;
-      gl_Position = projectionMatrix * mvPosition;
+      vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+      vViewDir = normalize(-mvPos.xyz);
+      gl_Position = projectionMatrix * mvPos;
     }
   `;
 
-  const fragmentShader = /* glsl */ `
+  const auraFragmentShader = /* glsl */ `
     uniform float uTime;
     uniform vec3 uColor;
-    uniform float uOpacity;
-
     varying vec3 vNormal;
-    varying vec3 vViewPosition;
-    varying vec3 vLocalPos;
+    varying vec3 vViewDir;
 
     void main() {
-      vec3 normal = normalize(vNormal);
-      vec3 viewDir = normalize(vViewPosition);
-
-      // Resplandor en bordes (Fresnel)
-      float fresnel = pow(1.0 - abs(dot(normal, viewDir)), 2.2);
-
-      // Líneas de escaneo en movimiento
-      float scanWave = sin(vLocalPos.y * 52.0 - uTime * 5.0) * 0.5 + 0.5;
-      float scanlines = smoothstep(0.35, 0.95, scanWave);
-
-      // Pulso luminoso ascendente
-      float beam = smoothstep(0.88, 1.0, sin(vLocalPos.y * 10.0 - uTime * 2.6));
-
-      // Parpadeo sutil estilo holograma
-      float shimmer = 0.88 + 0.12 * sin(uTime * 14.0 + vLocalPos.z * 8.0);
-
-      float intensity = (0.28 + fresnel * 0.95 + scanlines * 0.35 + beam * 0.55) * shimmer;
-      vec3 finalColor = uColor * intensity;
-      float alpha = clamp((0.18 + fresnel * 0.65 + scanlines * 0.22 + beam * 0.3) * uOpacity, 0.0, 0.95);
-
-      gl_FragColor = vec4(finalColor, alpha);
+      float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.3);
+      float pulse = 0.72 + 0.28 * sin(uTime * 3.8);
+      float alpha = clamp(fresnel * 0.78 * pulse, 0.0, 0.9);
+      gl_FragColor = vec4(uColor * (1.25 + fresnel), alpha);
     }
   `;
 
-  // 1. Núcleo holográfico flotante
-  const floatingGroup = new THREE.Group();
-  floatingGroup.position.set(0, 0, 0.32);
-
-  const coreGeometry = new THREE.IcosahedronGeometry(0.22, 1);
-  const coreMaterial = new THREE.ShaderMaterial({
-    uniforms: hologramUniforms,
-    vertexShader,
-    fragmentShader,
+  const auraMaterial = new THREE.ShaderMaterial({
+    uniforms: auraUniforms,
+    vertexShader: auraVertexShader,
+    fragmentShader: auraFragmentShader,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
   });
-  const coreMesh = new THREE.Mesh(coreGeometry, coreMaterial);
-  floatingGroup.add(coreMesh);
 
-  // 2. Malla wireframe externa
-  const wireGeometry = new THREE.IcosahedronGeometry(0.26, 1);
-  const wireMaterial = new THREE.MeshBasicMaterial({
-    color: 0x00f0ff,
-    wireframe: true,
-    transparent: true,
-    opacity: 0.35,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const wireMesh = new THREE.Mesh(wireGeometry, wireMaterial);
-  floatingGroup.add(wireMesh);
+  const auraMesh = new THREE.Mesh(heartGeo, auraMaterial);
+  auraMesh.scale.setScalar(0.42 * 1.07);
+  heartPivot.add(auraMesh);
 
-  // 3. Anillo orbital inclinado
-  const orbitRingGeometry = new THREE.TorusGeometry(0.32, 0.005, 8, 64);
-  const orbitRingMaterial = new THREE.MeshBasicMaterial({
-    color: 0x67f8ff,
-    transparent: true,
-    opacity: 0.7,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const orbitRing = new THREE.Mesh(orbitRingGeometry, orbitRingMaterial);
-  orbitRing.rotation.x = Math.PI / 3;
-  floatingGroup.add(orbitRing);
+  floatingGroup.add(heartPivot);
 
-  root.add(floatingGroup);
-
-  // 4. Anillos de proyección en la base (sobre el marcador)
-  const baseRingOuterGeo = new THREE.RingGeometry(0.34, 0.355, 64);
-  const baseRingOuterMat = new THREE.MeshBasicMaterial({
-    color: 0x00f0ff,
-    transparent: true,
-    opacity: 0.65,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const baseRingOuter = new THREE.Mesh(baseRingOuterGeo, baseRingOuterMat);
-  baseRingOuter.position.z = 0.015;
-  root.add(baseRingOuter);
-
-  const baseRingInnerGeo = new THREE.RingGeometry(0.22, 0.232, 6, 1);
-  const baseRingInnerMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.5,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const baseRingInner = new THREE.Mesh(baseRingInnerGeo, baseRingInnerMat);
-  baseRingInner.position.z = 0.025;
-  root.add(baseRingInner);
-
-  // 5. Partículas ascendentes del holograma
-  const particleCount = 42;
-  const particlePositions = new Float32Array(particleCount * 3);
-  const particleSpeeds = new Float32Array(particleCount);
-
-  for (let i = 0; i < particleCount; i++) {
-    const angle = Math.random() * Math.PI * 2;
-    const radius = 0.08 + Math.random() * 0.24;
-    particlePositions[i * 3] = Math.cos(angle) * radius;
-    particlePositions[i * 3 + 1] = Math.sin(angle) * radius;
-    particlePositions[i * 3 + 2] = Math.random() * 0.58;
-    particleSpeeds[i] = 0.12 + Math.random() * 0.18;
-  }
-
-  const particlesGeo = new THREE.BufferGeometry();
-  particlesGeo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
-  const particlesMat = new THREE.PointsMaterial({
-    color: 0x7ef9ff,
-    size: 0.018,
+  // 3. Dos anillos orbitales inclinados (rosa carmesí + dorado cálido)
+  const ringInnerGeo = new THREE.TorusGeometry(0.38, 0.0055, 10, 72);
+  const ringInnerMat = new THREE.MeshBasicMaterial({
+    color: 0xff4d79,
     transparent: true,
     opacity: 0.78,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
+  const ringInner = new THREE.Mesh(ringInnerGeo, ringInnerMat);
+  ringInner.rotation.x = Math.PI / 2.8;
+  floatingGroup.add(ringInner);
+
+  const ringOuterGeo = new THREE.TorusGeometry(0.45, 0.0045, 10, 72);
+  const ringOuterMat = new THREE.MeshBasicMaterial({
+    color: 0xffd166,
+    transparent: true,
+    opacity: 0.65,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const ringOuter = new THREE.Mesh(ringOuterGeo, ringOuterMat);
+  ringOuter.rotation.x = -Math.PI / 3.2;
+  ringOuter.rotation.y = Math.PI / 6;
+  floatingGroup.add(ringOuter);
+
+  root.add(floatingGroup);
+
+  // 4. Nube orbital de sprites "99,999999" y símbolos flotantes
+  const floatingSprites = [];
+  const spriteSpecs = [
+    { text: '99,999999', radius: 0.44, z: 0.54, speed: 0.55, phase: 0.0, size: 0.095, color: '#fff0f5', glow: '#ff2a5f', font: '700 84px "JetBrains Mono", monospace' },
+    { text: '99,999999', radius: 0.48, z: 0.28, speed: 0.48, phase: Math.PI, size: 0.085, color: '#ffe4ec', glow: '#ff1e56', font: '700 80px "JetBrains Mono", monospace' },
+    { text: '99,999999', radius: 0.40, z: 0.40, speed: -0.42, phase: Math.PI * 0.55, size: 0.075, color: '#fff6da', glow: '#ff6b8b', font: '700 76px "JetBrains Mono", monospace' },
+    { text: '99,99%', radius: 0.37, z: 0.58, speed: -0.62, phase: Math.PI * 1.45, size: 0.075, color: '#ffd6e0', glow: '#ff2a5f', font: '700 78px "JetBrains Mono", monospace' },
+    { text: '♥', radius: 0.36, z: 0.34, speed: 0.78, phase: 0.9, size: 0.085, color: '#ff8fa3', glow: '#ff0a54', font: '700 92px "Space Grotesk", sans-serif' },
+    { text: '♥', radius: 0.52, z: 0.48, speed: -0.58, phase: 2.6, size: 0.07, color: '#ffccd5', glow: '#ff2a5f', font: '700 92px "Space Grotesk", sans-serif' },
+    { text: '∞', radius: 0.46, z: 0.22, speed: 0.64, phase: 4.1, size: 0.09, color: '#fff0f5', glow: '#ffd166', font: '700 96px "Space Grotesk", sans-serif' },
+    { text: '✦', radius: 0.39, z: 0.62, speed: 0.92, phase: 1.7, size: 0.075, color: '#fff3b0', glow: '#ffd166', font: '700 96px sans-serif' },
+    { text: '✧', radius: 0.50, z: 0.36, speed: -0.82, phase: 3.3, size: 0.072, color: '#ffe5ec', glow: '#ff4d79', font: '700 96px sans-serif' },
+    { text: '♡', radius: 0.42, z: 0.24, speed: -0.68, phase: 5.1, size: 0.08, color: '#ffd6e0', glow: '#ff2a5f', font: '700 92px "Space Grotesk", sans-serif' },
+    { text: '✦', radius: 0.34, z: 0.26, speed: 1.05, phase: 5.8, size: 0.06, color: '#fff8d6', glow: '#ffb703', font: '700 96px sans-serif' },
+  ];
+
+  for (const spec of spriteSpecs) {
+    const sprite = createGlowTextSprite(spec.text, {
+      font: spec.font,
+      color: spec.color,
+      glowColor: spec.glow,
+      scaleHeight: spec.size,
+      opacity: 0.92,
+    });
+    root.add(sprite);
+    floatingSprites.push({ sprite, ...spec });
+  }
+
+  // 5. Anillo luminoso base sobre la imagen objetivo
+  const baseRingGeo = new THREE.RingGeometry(0.35, 0.375, 64);
+  const baseRingMat = new THREE.MeshBasicMaterial({
+    color: 0xff2a5f,
+    transparent: true,
+    opacity: 0.68,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const baseRing = new THREE.Mesh(baseRingGeo, baseRingMat);
+  baseRing.position.z = 0.015;
+  root.add(baseRing);
+
+  const baseRingInnerGeo = new THREE.RingGeometry(0.24, 0.252, 64);
+  const baseRingInnerMat = new THREE.MeshBasicMaterial({
+    color: 0xffd166,
+    transparent: true,
+    opacity: 0.45,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const baseRingInner = new THREE.Mesh(baseRingInnerGeo, baseRingInnerMat);
+  baseRingInner.position.z = 0.022;
+  root.add(baseRingInner);
+
+  // 6. Partículas brillantes en espiral ascendente (carmesí, rosa y dorado)
+  const particleCount = 72;
+  const particlePositions = new Float32Array(particleCount * 3);
+  const particleColors = new Float32Array(particleCount * 3);
+  const particleData = [];
+
+  const palette = [
+    new THREE.Color(0xff2a5f),
+    new THREE.Color(0xff758f),
+    new THREE.Color(0xffd166),
+    new THREE.Color(0xfff0f5),
+  ];
+
+  for (let i = 0; i < particleCount; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const radius = 0.14 + Math.random() * 0.38;
+    const z = Math.random() * 0.72;
+    const speed = 0.11 + Math.random() * 0.18;
+    const swirl = (Math.random() > 0.5 ? 1 : -1) * (0.35 + Math.random() * 0.55);
+
+    particlePositions[i * 3] = Math.cos(angle) * radius;
+    particlePositions[i * 3 + 1] = Math.sin(angle) * radius;
+    particlePositions[i * 3 + 2] = z;
+
+    const c = palette[i % palette.length];
+    particleColors[i * 3] = c.r;
+    particleColors[i * 3 + 1] = c.g;
+    particleColors[i * 3 + 2] = c.b;
+
+    particleData.push({ angle, radius, speed, swirl, z });
+  }
+
+  const particlesGeo = new THREE.BufferGeometry();
+  particlesGeo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+  particlesGeo.setAttribute('color', new THREE.BufferAttribute(particleColors, 3));
+
+  const particlesMat = new THREE.PointsMaterial({
+    size: 0.022,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.88,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+
   const particles = new THREE.Points(particlesGeo, particlesMat);
   root.add(particles);
 
@@ -304,45 +456,76 @@ function createHologramGroup() {
   return {
     root,
     floatingGroup,
-    coreMesh,
-    wireMesh,
-    orbitRing,
-    baseRingOuter,
+    heartPivot,
+    heartMesh,
+    auraMesh,
+    auraUniforms,
+    ringInner,
+    ringOuter,
+    baseRing,
     baseRingInner,
+    floatingSprites,
     particles,
-    particlePositions,
-    particleSpeeds,
-    uniforms: hologramUniforms,
+    particleData,
   };
 }
 
-function updateHologram(bundle, elapsed, delta) {
-  bundle.uniforms.uTime.value = elapsed;
+function updateHeart(bundle, elapsed, delta) {
+  bundle.auraUniforms.uTime.value = elapsed;
 
   // Animación suave de aparición / desaparición
   const targetScale = isTargetVisible ? 1.0 : 0.001;
-  const lerpFactor = Math.min(1, delta * 7.5);
+  const lerpFactor = Math.min(1, delta * 7.2);
   currentScale = THREE.MathUtils.lerp(currentScale, targetScale, lerpFactor);
   bundle.root.scale.setScalar(currentScale);
 
-  // Rotación y levitación suave
-  bundle.floatingGroup.position.z = 0.32 + Math.sin(elapsed * 2.1) * 0.035;
-  bundle.coreMesh.rotation.x = elapsed * 0.45;
-  bundle.coreMesh.rotation.y = elapsed * 0.72;
-  bundle.wireMesh.rotation.x = -elapsed * 0.3;
-  bundle.wireMesh.rotation.y = elapsed * 0.4;
-  bundle.orbitRing.rotation.z = elapsed * 0.85;
+  // Latido doble realista (lub-dub)
+  const beatCycle = (elapsed * 1.15) % 1.0;
+  const lub = Math.exp(-Math.pow((beatCycle - 0.14) / 0.055, 2));
+  const dub = 0.65 * Math.exp(-Math.pow((beatCycle - 0.30) / 0.05, 2));
+  const heartbeat = 1.0 + 0.065 * (lub + dub);
 
-  // Anillos base en contrarrotación
-  bundle.baseRingOuter.rotation.z = elapsed * 0.25;
-  bundle.baseRingInner.rotation.z = -elapsed * 0.55;
+  bundle.heartMesh.scale.setScalar(0.42 * heartbeat);
+  bundle.auraMesh.scale.setScalar(0.42 * 1.07 * (heartbeat + 0.02 * (lub + dub)));
 
-  // Partículas elevándose en bucle
+  // Levitación suave y giro continuo 360° del corazón rojo sólido
+  bundle.floatingGroup.position.z = 0.36 + Math.sin(elapsed * 2.0) * 0.032;
+  bundle.heartPivot.rotation.y = elapsed * 1.15;
+  bundle.heartPivot.rotation.z = Math.sin(elapsed * 0.9) * 0.06;
+
+  // Anillos orbitales en contrarrotación
+  bundle.ringInner.rotation.z = elapsed * 0.72;
+  bundle.ringOuter.rotation.z = -elapsed * 0.54;
+
+  // Pulso del anillo base
+  const basePulse = 1.0 + 0.045 * Math.sin(elapsed * 3.0);
+  bundle.baseRing.scale.setScalar(basePulse);
+  bundle.baseRing.rotation.z = elapsed * 0.28;
+  bundle.baseRingInner.rotation.z = -elapsed * 0.45;
+  bundle.baseRing.material.opacity = 0.5 + 0.24 * (lub + dub);
+
+  // Órbita, levitación y brillo de los sprites "99,999999" y símbolos
+  for (const item of bundle.floatingSprites) {
+    const theta = item.phase + elapsed * item.speed;
+    item.sprite.position.set(
+      Math.cos(theta) * item.radius,
+      Math.sin(theta) * item.radius,
+      item.z + Math.sin(elapsed * 2.3 + item.phase) * 0.035
+    );
+    item.sprite.material.opacity = 0.68 + 0.3 * Math.sin(elapsed * 3.1 + item.phase);
+  }
+
+  // Partículas brillantes en espiral ascendente
   const posAttr = bundle.particles.geometry.getAttribute('position');
-  for (let i = 0; i < bundle.particleSpeeds.length; i++) {
-    let z = posAttr.getZ(i) + bundle.particleSpeeds[i] * delta;
-    if (z > 0.6) z = 0.02;
-    posAttr.setZ(i, z);
+  for (let i = 0; i < bundle.particleData.length; i++) {
+    const p = bundle.particleData[i];
+    p.z += p.speed * delta;
+    p.angle += p.swirl * delta;
+    if (p.z > 0.74) {
+      p.z = 0.02;
+    }
+    const radialBreath = p.radius * (0.92 + 0.14 * Math.sin(elapsed * 1.8 + i));
+    posAttr.setXYZ(i, Math.cos(p.angle) * radialBreath, Math.sin(p.angle) * radialBreath, p.z);
   }
   posAttr.needsUpdate = true;
 }
@@ -363,14 +546,26 @@ function setupMindAR() {
 
   const { scene } = mindarThree;
 
-  // Iluminación sutil complementaria
-  const ambientLight = new THREE.AmbientLight(0x88f4ff, 0.7);
+  // Iluminación de estudio para que el corazón rojo sólido brille con reflejos nítidos
+  const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
   scene.add(ambientLight);
 
-  // Crear ancla para la imagen objetivo índice 0
+  const keyLight = new THREE.DirectionalLight(0xffffff, 2.3);
+  keyLight.position.set(1.5, 2.0, 2.5);
+  scene.add(keyLight);
+
+  const rimLight = new THREE.DirectionalLight(0xffb3c6, 1.2);
+  rimLight.position.set(-1.8, -0.6, 1.5);
+  scene.add(rimLight);
+
+  const glowPointLight = new THREE.PointLight(0xff1e56, 3.0, 5);
+  glowPointLight.position.set(0, 0.2, 0.7);
+  scene.add(glowPointLight);
+
+  // Crear ancla para el corazón objetivo (índice 0)
   const anchor = mindarThree.addAnchor(0);
-  hologramBundle = createHologramGroup();
-  anchor.group.add(hologramBundle.root);
+  heartBundle = createHeartGroup();
+  anchor.group.add(heartBundle.root);
 
   anchor.onTargetFound = () => {
     isTargetVisible = true;
@@ -382,14 +577,14 @@ function setupMindAR() {
   anchor.onTargetLost = () => {
     isTargetVisible = false;
     setTargetStatus(false);
-    // Importante: NO ocultamos el reproductor de Spotify para que no se corte
-    // ni se pierda el control si el usuario mueve ligeramente el celular.
+    // El reproductor de Spotify permanece visible y transparente para no cortar la música
   };
 }
 
 async function startAR() {
   if (isRunning) return;
   clearError();
+  requestAppFullscreen();
   setLoading(true, 'Activando cámara AR...');
 
   try {
@@ -403,6 +598,7 @@ async function startAR() {
 
     await mindarThree.start();
     enforceMobileVideoAttributes();
+    syncViewportSize();
 
     const { renderer, scene, camera } = mindarThree;
     const clock = new THREE.Clock();
@@ -410,8 +606,8 @@ async function startAR() {
     renderer.setAnimationLoop(() => {
       const delta = Math.min(clock.getDelta(), 0.05);
       const elapsed = clock.elapsedTime;
-      if (hologramBundle) {
-        updateHologram(hologramBundle, elapsed, delta);
+      if (heartBundle) {
+        updateHeart(heartBundle, elapsed, delta);
       }
       renderer.render(scene, camera);
     });
@@ -422,7 +618,7 @@ async function startAR() {
     landingScreen.classList.add('is-hidden');
     arHud.classList.remove('hidden');
   } catch (err) {
-    console.error('[HoloWave AR] Error al iniciar:', err);
+    console.error('[Corazón AR] Error al iniciar:', err);
     showError(translateArError(err));
   } finally {
     setLoading(false);
@@ -436,9 +632,10 @@ function stopAR() {
     mindarThree.stop();
     mindarThree.renderer.setAnimationLoop(null);
   } catch (err) {
-    console.warn('[HoloWave AR] Aviso al detener cámara:', err);
+    console.warn('[Corazón AR] Aviso al detener cámara:', err);
   }
 
+  exitAppFullscreen();
   isRunning = false;
   isTargetVisible = false;
   setTargetStatus(false);
@@ -447,10 +644,15 @@ function stopAR() {
 }
 
 // =============================================================================
-// EVENTOS DE INTERFAZ
+// EVENTOS DE INTERFAZ Y PANTALLA
 // =============================================================================
 btnStartAr.addEventListener('click', startAR);
 btnStopAr.addEventListener('click', stopAR);
+
+window.addEventListener('resize', syncViewportSize);
+window.addEventListener('orientationchange', () => {
+  setTimeout(syncViewportSize, 180);
+});
 
 // Modal de imagen de prueba
 function openTargetModal() {
