@@ -10,7 +10,7 @@ const CONFIG = {
   SPOTIFY_TRACK_ID: '1YsHWGRvwLhJZ3wJgx9JrB',
 
   // Archivo compilado del corazón objetivo incluido localmente (sin errores de CORS)
-  TARGET_MIND_SRC: './assets/targets.mind?v=4',
+  TARGET_MIND_SRC: './assets/targets.mind?v=5',
 };
 
 // =============================================================================
@@ -33,7 +33,7 @@ const targetModalBackdrop = document.querySelector('#target-modal-backdrop');
 const btnCloseModal = document.querySelector('#btn-close-modal');
 
 const spotifyDock = document.querySelector('#spotify-dock');
-const spotifyIframe = document.querySelector('#spotify-iframe');
+const spotifyMount = document.querySelector('#spotify-embed-mount');
 
 // =============================================================================
 // ESTADO DE LA APLICACIÓN
@@ -45,7 +45,12 @@ let isRunning = false;
 let hasDetectedOnce = false;
 let isTargetVisible = false;
 let appearProgress = 0;
-let spotifyLoaded = false;
+
+// Estado de Spotify Embed IFrame API
+let spotifyIFrameAPI = null;
+let spotifyController = null;
+let spotifyInitialized = false;
+let pendingAutoPlay = false;
 
 // Objetos temporales reutilizados para evitar asignaciones por frame
 const _targetPos = new THREE.Vector3();
@@ -55,6 +60,58 @@ const _showcasePos = new THREE.Vector3();
 const _showcaseQuat = new THREE.Quaternion(); // identidad: de frente y derecho
 const _showcaseScale = new THREE.Vector3();
 const _desiredScale = new THREE.Vector3();
+
+// =============================================================================
+// SPOTIFY EMBED IFRAME API (INTENTO DE AUTOPLAY AL DETECTAR TARGET)
+// =============================================================================
+function ensureSpotifyFallback() {
+  if (spotifyInitialized || spotifyMount.querySelector('iframe')) return;
+  spotifyInitialized = true;
+  const iframe = document.createElement('iframe');
+  iframe.title = 'Reproductor de Spotify';
+  iframe.src = `https://open.spotify.com/embed/track/${CONFIG.SPOTIFY_TRACK_ID}?utm_source=generator&theme=0`;
+  iframe.width = '100%';
+  iframe.height = '80';
+  iframe.setAttribute('frameborder', '0');
+  iframe.setAttribute('allowtransparency', 'true');
+  iframe.setAttribute('allowfullscreen', '');
+  iframe.setAttribute('allow', 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture');
+  iframe.style.borderRadius = '12px';
+  iframe.style.background = 'transparent';
+  spotifyMount.appendChild(iframe);
+}
+
+function initSpotifyController() {
+  if (spotifyInitialized || !spotifyIFrameAPI) return;
+  spotifyInitialized = true;
+  spotifyIFrameAPI.createController(
+    spotifyMount,
+    {
+      uri: `spotify:track:${CONFIG.SPOTIFY_TRACK_ID}`,
+      width: '100%',
+      height: 80,
+      theme: 'dark',
+    },
+    (controller) => {
+      spotifyController = controller;
+      if (pendingAutoPlay) {
+        pendingAutoPlay = false;
+        try {
+          spotifyController.play();
+        } catch (err) {
+          console.warn('[Corazón AR] Autoplay bloqueado por el navegador:', err);
+        }
+      }
+    }
+  );
+}
+
+window.onSpotifyIframeApiReady = (IFrameAPI) => {
+  spotifyIFrameAPI = IFrameAPI;
+  if (isRunning || pendingAutoPlay) {
+    initSpotifyController();
+  }
+};
 
 // =============================================================================
 // UTILIDADES DE UI Y PANTALLA COMPLETA
@@ -81,18 +138,25 @@ function setLoading(visible, message = 'Activando cámara AR...') {
 }
 
 function activateExperienceUI() {
-  // Cargar el embed de Spotify una sola vez para no interrumpir la reproducción
-  if (!spotifyLoaded) {
-    const embedUrl = `https://open.spotify.com/embed/track/${CONFIG.SPOTIFY_TRACK_ID}?utm_source=generator&theme=0`;
-    spotifyIframe.src = embedUrl;
-    spotifyLoaded = true;
-  }
   spotifyDock.classList.add('is-visible');
   rhythmFxLayer.classList.remove('hidden');
   // Pequeño frame para que la transición de opacidad se ejecute suavemente
   requestAnimationFrame(() => {
     rhythmFxLayer.classList.add('is-active');
   });
+
+  // Intentar reproducir automáticamente usando la API oficial de Spotify
+  if (spotifyController) {
+    try {
+      spotifyController.play();
+    } catch (err) {
+      console.warn('[Corazón AR] Autoplay bloqueado por el navegador:', err);
+    }
+  } else {
+    pendingAutoPlay = true;
+    initSpotifyController();
+    setTimeout(ensureSpotifyFallback, 2500);
+  }
 }
 
 function enforceMobileVideoAttributes() {
@@ -517,6 +581,7 @@ async function startAR() {
   clearError();
   requestAppFullscreen();
   setLoading(true, 'Activando cámara AR...');
+  initSpotifyController();
 
   try {
     if (!window.isSecureContext) {

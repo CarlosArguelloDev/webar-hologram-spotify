@@ -386,16 +386,18 @@ body {
   padding: 2px;
 }
 
-#spotify-iframe {
+#spotify-dock iframe {
   display: block;
+  width: 100%;
+  border-radius: 12px;
   background: transparent;
   opacity: 0.82;
   transition: opacity 0.25s ease;
 }
 
-#spotify-iframe:hover,
-#spotify-iframe:focus,
-.spotify-card:active #spotify-iframe {
+#spotify-dock iframe:hover,
+#spotify-dock iframe:focus,
+.spotify-card:active iframe {
   opacity: 0.95;
 }
 
